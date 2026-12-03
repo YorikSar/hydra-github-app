@@ -1,6 +1,8 @@
 {
   lib,
   rustPlatform,
+  aws-lc,
+  pkg-config,
 }:
 rustPlatform.buildRustPackage {
   name = "hydra-github-app";
@@ -13,6 +15,9 @@ rustPlatform.buildRustPackage {
       ./src
     ];
   };
+
+  buildInputs = [ aws-lc ];
+  nativeBuildInputs = [ pkg-config ];
 
   cargoLock.lockFile = ./Cargo.lock;
 
