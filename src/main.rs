@@ -1712,6 +1712,16 @@ mod webhook {
             output: None,
         };
 
+        // Hydra keeps the previous evaluation error until the retry finishes.
+        if jobset.triggertime.is_some() || jobset.starttime.is_some() {
+            eprintln!("jobset {jobset_name} is being evaluated");
+            data.output = Some(github::CheckRunOutput {
+                title: "evaluating...".to_owned(),
+                ..Default::default()
+            });
+            return Ok((data, None));
+        }
+
         let evals = hydra_client
             .get_jobset_evals(hydra_project, jobset_name)
             .await
@@ -1732,14 +1742,6 @@ mod webhook {
                     truncate_string(msg, 65535 - "```\n\n```".len())
                 ),
                 text: None,
-            });
-            return Ok((data, None));
-        }
-        if jobset.triggertime.is_some() || jobset.starttime.is_some() {
-            eprintln!("jobset {jobset_name} is being evaluated");
-            data.output = Some(github::CheckRunOutput {
-                title: "evaluating...".to_owned(),
-                ..Default::default()
             });
             return Ok((data, None));
         }
