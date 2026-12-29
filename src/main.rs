@@ -721,6 +721,7 @@ mod github {
             repo_full_name: &str,
             app_id: u64,
             commit_sha: &str,
+            check_name: &str,
         ) -> Result<Vec<CheckRun>> {
             #[derive(serde::Deserialize)]
             struct Response {
@@ -734,6 +735,7 @@ mod github {
                     "https://api.github.com/repos/{repo_full_name}/commits/{commit_sha}/check-runs"
                 ))
                 .query(&[("app_id", &app_id)])
+                .query(&[("check_name", check_name)])
                 .bearer_auth(&self.token)
                 .send()
                 .await
@@ -963,15 +965,26 @@ mod github {
         data: &UpsertCheckRunData,
     ) -> Result<()> {
         // TODO: do multiple checks at once to avoid looping for each one
-        let check_runs = installation_client
-            .get_check_runs_for_commit(repo, app_id, sha)
-            .await?;
-        let check_run_name = &data.name; // For logging only
-        //eprintln!("got check runs: {check_runs:?}");
-        match check_runs
+        let check_run_name = &data.name;
+        let latest = installation_client
+            .get_check_runs_for_commit(repo, app_id, sha, check_run_name)
+            .await?
             .into_iter()
-            .find(|cr| cr.app.as_ref().is_some_and(|app| app.id == app_id) && cr.name == data.name)
-        {
+            .filter(|cr| {
+                cr.app.as_ref().is_some_and(|app| app.id == app_id) && cr.name == data.name
+            })
+            .max_by_key(|cr| cr.id);
+
+        // A completed run keeps its conclusion if patched back to queued or in progress.
+        match latest.filter(|run| {
+            !matches!(
+                (&run.status, &data.status),
+                (
+                    CheckRunStatus::Completed(_),
+                    CheckRunStatus::Queued | CheckRunStatus::InProgress
+                )
+            )
+        }) {
             Some(check_run) => {
                 eprintln!(
                     "found check run \"{check_run_name}\" for commit {sha} with id {}",
@@ -998,9 +1011,7 @@ mod github {
                 );
             }
             None => {
-                eprintln!(
-                    "check run \"{check_run_name}\" for commit {sha} not found, will create a new one"
-                );
+                eprintln!("creating a new check run \"{check_run_name}\" for commit {sha}");
                 installation_client.post_check_run(repo, sha, data).await?;
                 eprintln!(
                     "check run \"{check_run_name}\" for commit {sha} has been created successfully"
@@ -1712,6 +1723,16 @@ mod webhook {
             output: None,
         };
 
+        // Hydra keeps the previous evaluation error until the retry finishes.
+        if jobset.triggertime.is_some() || jobset.starttime.is_some() {
+            eprintln!("jobset {jobset_name} is being evaluated");
+            data.output = Some(github::CheckRunOutput {
+                title: "evaluating...".to_owned(),
+                ..Default::default()
+            });
+            return Ok((data, None));
+        }
+
         let evals = hydra_client
             .get_jobset_evals(hydra_project, jobset_name)
             .await
@@ -1732,14 +1753,6 @@ mod webhook {
                     truncate_string(msg, 65535 - "```\n\n```".len())
                 ),
                 text: None,
-            });
-            return Ok((data, None));
-        }
-        if jobset.triggertime.is_some() || jobset.starttime.is_some() {
-            eprintln!("jobset {jobset_name} is being evaluated");
-            data.output = Some(github::CheckRunOutput {
-                title: "evaluating...".to_owned(),
-                ..Default::default()
             });
             return Ok((data, None));
         }
